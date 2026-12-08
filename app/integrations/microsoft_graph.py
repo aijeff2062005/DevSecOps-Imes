@@ -69,12 +69,18 @@ class MicrosoftGraphClient:
         headers.update({"Authorization": f"Bearer {token}", "Accept": "application/json"})
         try:
             if self.http_client:
-                response = await self.http_client.request(method, url, headers=headers, timeout=15, **kwargs)
+                response = await self.http_client.request(
+                    method, url, headers=headers, timeout=15, follow_redirects=False, **kwargs
+                )
             else:
                 async with httpx.AsyncClient(timeout=15) as client:
-                    response = await client.request(method, url, headers=headers, **kwargs)
+                    response = await client.request(
+                        method, url, headers=headers, follow_redirects=False, **kwargs
+                    )
         except httpx.HTTPError as exc:
             raise ServiceError(502, "graph_unavailable", "Microsoft Graph is temporarily unavailable.") from exc
+        if 300 <= response.status_code < 400:
+            raise ServiceError(502, "graph_redirect_rejected", "Microsoft Graph returned an unexpected redirect.")
         if response.status_code == 429 or response.status_code >= 500:
             raise ServiceError(502, "graph_unavailable", "Microsoft Graph is temporarily unavailable.")
         if response.status_code >= 400:
@@ -105,10 +111,10 @@ class MicrosoftGraphClient:
             }
             try:
                 if self.http_client:
-                    response = await self.http_client.post(url, data=data, timeout=10)
+                    response = await self.http_client.post(url, data=data, timeout=10, follow_redirects=False)
                 else:
                     async with httpx.AsyncClient(timeout=10) as client:
-                        response = await client.post(url, data=data)
+                        response = await client.post(url, data=data, follow_redirects=False)
                 response.raise_for_status()
                 payload = response.json()
                 if not isinstance(payload, dict) or not isinstance(payload.get("access_token"), str):

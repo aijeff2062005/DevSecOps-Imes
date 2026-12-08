@@ -24,9 +24,9 @@ Microsoft documents this pair as the least-privileged combination for updating `
 
 **Scope note:** the service enforces the `imespro.ai` domain before every update. Microsoft Graph application permissions themselves are not configured by this code to be domain-scoped. Protect the app credential as a tenant-wide privileged secret. Do not assign an Entra directory role or add more permissions automatically; if Microsoft rejects an operation on a protected account, stop and get the required role/scope explicitly approved.
 
-## 3. Create an application credential
+## 3. Create a Client Secret
 
-For production, prefer a certificate or a managed identity if IMES Cloud supports it. If the approved setup uses a client secret:
+The current service implementation supports Microsoft app-only authentication with a client secret. Certificate-based authentication and managed identity are outside the current implementation scope.
 
 1. Go to **Certificates & secrets → Client secrets → New client secret**.
 2. Set an expiry consistent with IMES policy and record the secret value immediately.

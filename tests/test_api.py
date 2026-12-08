@@ -122,6 +122,160 @@ async def test_api_rejects_ambiguous_user_and_graph_failure(tmp_path):
     assert response.json()["error"]["code"] == "graph_unavailable"
 
 
+@pytest.mark.asyncio
+async def test_oversized_request_is_rejected_before_authentication_and_graph(tmp_path):
+    class NeverAuthenticator:
+        calls = 0
+
+        async def authenticate(self, authorization):
+            self.calls += 1
+            raise AssertionError("Authentication must not run for oversized bodies")
+
+    class NeverGraph:
+        lookup_calls = 0
+        disable_calls = 0
+
+        async def find_users_by_identifier(self, identifier):
+            self.lookup_calls += 1
+            raise AssertionError("Graph lookup must not run for oversized bodies")
+
+        async def disable_user(self, user_id):
+            self.disable_calls += 1
+            raise AssertionError("Graph update must not run for oversized bodies")
+
+    limit = 512
+    authenticator = NeverAuthenticator()
+    graph = NeverGraph()
+    audit_path = tmp_path / "oversized-audit.jsonl"
+    app = create_app(
+        Settings(
+            app_env="test",
+            max_request_body_bytes=limit,
+            audit_log_path=str(audit_path),
+        ),
+        authenticator,
+        graph,
+    )
+    body = b"x" * (limit + 1)
+
+    async def streamed_body():
+        yield b"x" * 300
+        yield b"x" * (limit - 299)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        # One request is rejected from Content-Length; the streamed request has no
+        # Content-Length and crosses the cap while being read.
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer test-access-token",
+        }
+        responses = [
+            await client.post("/api/v1/users/deactivate", headers=headers, content=body),
+            await client.post("/api/v1/users/deactivate", headers=headers, content=streamed_body()),
+        ]
+
+    assert [response.status_code for response in responses] == [413, 413]
+    assert all(response.json()["error"]["code"] == "request_body_too_large" for response in responses)
+    assert all(response.headers["x-request-id"] == response.json()["request_id"] for response in responses)
+    assert authenticator.calls == 0
+    assert graph.lookup_calls == 0
+    assert graph.disable_calls == 0
+    audit_events = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines()]
+    assert len(audit_events) == 2
+    assert all(event["http_status"] == 413 for event in audit_events)
+    assert all(event["outcome"] == "REQUEST_BODY_TOO_LARGE" for event in audit_events)
+
+
+@pytest.mark.asyncio
+async def test_health_probes_only_report_process_and_configuration_state(tmp_path):
+    class CountingAuthenticator:
+        calls = 0
+
+        async def authenticate(self, authorization):
+            self.calls += 1
+            raise AssertionError("Health probes must not authenticate")
+
+    class CountingGraph(FakeGraph):
+        def __init__(self):
+            super().__init__([GraphUser("u1", "person@imespro.ai", None, True)])
+            self.lookup_calls = 0
+
+        async def find_users_by_identifier(self, identifier):
+            self.lookup_calls += 1
+            return await super().find_users_by_identifier(identifier)
+
+    auth = CountingAuthenticator()
+    graph = CountingGraph()
+    settings = Settings(
+        app_env="local",
+        use_mocks=True,
+        audit_log_path=str(tmp_path / "health-audit.jsonl"),
+    )
+    app = create_app(settings, auth, graph)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        live = await client.get("/health/live")
+        ready = await client.get("/health/ready")
+
+    assert live.status_code == 200
+    assert live.json() == {"status": "ok"}
+    assert ready.status_code == 200
+    assert ready.json() == {"status": "ready"}
+    assert auth.calls == 0
+    assert graph.lookup_calls == 0
+    assert graph.disable_calls == []
+
+    unconfigured_app = create_app(
+        Settings(
+            app_env="test",
+            audit_log_path=str(tmp_path / "unconfigured-health-audit.jsonl"),
+        ),
+        auth,
+        graph,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=unconfigured_app),
+        base_url="http://test",
+    ) as client:
+        live = await client.get("/health/live")
+        ready = await client.get("/health/ready")
+
+    assert live.status_code == 200
+    assert ready.status_code == 503
+    assert ready.json() == {"status": "not_ready", "reason": "integrations_not_configured"}
+    assert auth.calls == 0
+    assert graph.lookup_calls == 0
+    assert graph.disable_calls == []
+
+
+def _production_settings(graph_base_url="https://graph.microsoft.com/v1.0"):
+    return Settings(
+        app_env="production",
+        keycloak_issuer="https://keycloak.example/realms/imes",
+        keycloak_jwks_url="https://keycloak.example/realms/imes/protocol/openid-connect/certs",
+        keycloak_audience="account-lock",
+        keycloak_allowed_client_id="homichi-client",
+        keycloak_required_role="lock-account",
+        keycloak_role_source="resource_access",
+        keycloak_role_resource_client_id="homichi-client",
+        microsoft_tenant_id="tenant-id",
+        microsoft_client_id="application-id",
+        microsoft_client_secret="unit-test-secret",
+        graph_base_url=graph_base_url,
+    )
+
+
+def test_production_requires_the_official_graph_endpoint():
+    _production_settings().validate_runtime()
+    for graph_base_url in (
+        "https://graph.example/v1.0",
+        "http://graph.microsoft.com/v1.0",
+        "https://graph.microsoft.com.attacker.example/v1.0",
+        "https://graph.microsoft.com/beta",
+    ):
+        with pytest.raises(ValueError, match="GRAPH_BASE_URL"):
+            _production_settings(graph_base_url).validate_runtime()
+
+
 def test_local_mocks_are_refused_in_production(tmp_path):
     settings = Settings(app_env="production", use_mocks=True, audit_log_path=str(tmp_path / "audit.jsonl"))
     with pytest.raises(ValueError, match="Mock integrations"):

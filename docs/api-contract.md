@@ -50,6 +50,7 @@ Errors use this shape:
 | 403 | `client_not_allowed`, `client_role_missing`, `user_out_of_scope` | Caller or target is outside the approved scope |
 | 404 | `user_not_found` | No exact user match |
 | 409 | `ambiguous_user` | Identifier resolved to more than one Microsoft user |
+| 413 | `request_body_too_large` | Body exceeds `MAX_REQUEST_BODY_BYTES` (default 16384 bytes) |
 | 422 | `invalid_request`, `invalid_identifier` | Invalid JSON or UPN/email syntax |
 | 502 | `graph_unavailable`, `graph_permission_denied` | Microsoft Graph operation failed |
 | 503 | `keycloak_not_configured`, `microsoft_not_configured` | Required service integration is unavailable or missing configuration |

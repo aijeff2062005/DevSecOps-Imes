@@ -1,6 +1,9 @@
 from dataclasses import dataclass
 import os
 
+OFFICIAL_GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
+DEFAULT_MAX_REQUEST_BODY_BYTES = 16_384
+
 
 def _truthy(value: str | None) -> bool:
     return (value or "").strip().casefold() in {"1", "true", "yes", "on"}
@@ -13,6 +16,7 @@ class Settings:
     audit_log_path: str = "./logs/audit.jsonl"
     audit_max_bytes: int = 10_485_760
     audit_backup_count: int = 5
+    max_request_body_bytes: int = DEFAULT_MAX_REQUEST_BODY_BYTES
     domain: str = "imespro.ai"
     keycloak_issuer: str = ""
     keycloak_jwks_url: str = ""
@@ -40,6 +44,7 @@ class Settings:
             audit_log_path=os.getenv("AUDIT_LOG_PATH", "./logs/audit.jsonl"),
             audit_max_bytes=int(os.getenv("AUDIT_MAX_BYTES", "10485760")),
             audit_backup_count=int(os.getenv("AUDIT_BACKUP_COUNT", "5")),
+            max_request_body_bytes=int(os.getenv("MAX_REQUEST_BODY_BYTES", str(DEFAULT_MAX_REQUEST_BODY_BYTES))),
             domain=os.getenv("ALLOWED_USER_DOMAIN", "imespro.ai").strip().casefold(),
             keycloak_issuer=os.getenv("KEYCLOAK_ISSUER", "").rstrip("/"),
             keycloak_jwks_url=os.getenv("KEYCLOAK_JWKS_URL", ""),
@@ -77,6 +82,8 @@ class Settings:
             raise ValueError("APP_ENV must be local, test, or production.")
         if self.is_production and self.use_mocks:
             raise ValueError("Mock integrations are forbidden in production.")
+        if self.is_production and self.graph_base_url != OFFICIAL_GRAPH_BASE_URL:
+            raise ValueError("GRAPH_BASE_URL must be https://graph.microsoft.com/v1.0 in production.")
         missing = self.missing_production_settings()
         if self.is_production and missing:
             raise ValueError(f"Missing production configuration: {', '.join(missing)}")
@@ -90,3 +97,5 @@ class Settings:
             raise ValueError("This service is approved only for the imespro.ai domain.")
         if self.audit_max_bytes < 1024 or self.audit_backup_count < 1:
             raise ValueError("Audit rotation settings are outside the allowed range.")
+        if not 512 <= self.max_request_body_bytes <= 1_048_576:
+            raise ValueError("MAX_REQUEST_BODY_BYTES must be between 512 and 1048576.")
